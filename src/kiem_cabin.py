@@ -140,7 +140,33 @@ def todo1_hoso_phieu(L):
       nguoi_tick = nguoi_tham_gia (tự nguyện), trang_thai khác da_rut.
     Gợi ý: báo theo từng file của manifest, doi_tuong = tên file.
     """
-    pass
+    required_ticks = ("muc_dich", "du_lieu", "thoi_han", "rut_lai", "lien_he", "don_vi")
+    for r in L["manifest"]:
+        # Synthetic data has no real participant, so consent is not required
+        if r["source"] != "real":
+            continue
+        cid = r["consent_id"].strip()
+        if not cid:
+            flag("hoso", r["file"], "consent_id", "thieu_phieu", "cao", "Ô 2", "real clip missing consent_id")
+            continue
+        phieu = L["phieu"].get(cid)
+        if not phieu:
+            flag("hoso", r["file"], "consent_id", "phieu_khong_ton_tai", "cao", "Ô 2", f"consent_id {cid} not found")
+            continue
+        if phieu["person_id"] != r["person_id"]:
+            flag("hoso", r["file"], "consent_id", "phieu_sai_nguoi", "cao", "Ô 2",
+                 f"{cid} belongs to {phieu['person_id']}, expected {r['person_id']}")
+            continue
+        missing_ticks = [k for k in required_ticks if phieu.get(k) != "1"]
+        if phieu["trang_thai"] == "da_rut" or missing_ticks or phieu["nguoi_tick"] != "nguoi_tham_gia":
+            reasons = []
+            if phieu["trang_thai"] == "da_rut":
+                reasons.append("da_rut")
+            if missing_ticks:
+                reasons.append("thieu_tick:" + ",".join(missing_ticks))
+            if phieu["nguoi_tick"] != "nguoi_tham_gia":
+                reasons.append(f"nguoi_tick={phieu['nguoi_tick']}")
+            flag("hoso", r["file"], "consent_id", "phieu_khong_hop_le", "cao", "Ô 2", f"{cid}: " + "; ".join(reasons))
 
 def todo2_hoso_chia_tap_ma_tran(L):
     """TODO-2 (Ô 1, Ô 3).
@@ -149,7 +175,34 @@ def todo2_hoso_chia_tap_ma_tran(L):
     b) Ma trận phủ: đếm clip THẬT theo (phu_kien của người, light). Phụ kiện lấy từ nguoi_tham_gia.csv
        qua person_id. Ô nào < muc_tieu.json["muc_tieu_moi_o"] -> flag("hoso", "ma_tran", "kinh|ham", "o_thieu", ...).
     """
-    pass
+    person_splits = defaultdict(set)
+    matrix_counts = Counter()
+
+    for r in L["manifest"]:
+        fname = r["file"]
+        split = L["chia_tap"].get(fname)
+        if r["source"] in ("synth", "synthetic") and split == "test":
+            flag("hoso", fname, "split", "synth_trong_test", "cao", "Ô 3", "synthetic data in test split")
+        if r["source"] == "real":
+            pid = r["person_id"]
+            if split:
+                person_splits[pid].add(split)
+            nguoi = L["nguoi"].get(pid)
+            if nguoi:
+                matrix_counts[(nguoi["phu_kien"], r["light"])] += 1
+
+    # Flag person_id appearing in both train and test splits
+    for pid, splits in sorted(person_splits.items()):
+        if "train" in splits and "test" in splits:
+            flag("hoso", pid, "split", "ro_ri_nguoi", "cao", "Ô 3", f"{pid} appears in both train and test")
+
+    # Flag coverage matrix cells below target
+    target = L["muc_tieu"]["muc_tieu_moi_o"]
+    for pk in L["muc_tieu"]["hang"]:
+        for lg in L["muc_tieu"]["cot"]:
+            cnt = matrix_counts[(pk, lg)]
+            if cnt < target:
+                flag("hoso", "ma_tran", f"{pk}|{lg}", "o_thieu", "tb", "Ô 1", f"{cnt} < {target}")
 
 def todo3_dms_su_kien_vs_frame(L):
     """TODO-3 (DMS). Đối chiếu hai chiều giữa events.csv và nhãn từng frame:
@@ -207,7 +260,26 @@ def todo7_bai4_pose(L):
 def tuychon_danh_tinh_nang_cao(L):
     """(+) Bắt cả 'tran.thi.binh_...' (họ phổ biến, chữ thường), toạ độ không có chữ GPS,
     biển số kiểu 30A-512.34. Và đừng cờ 'GPS tắt' — không có toạ độ thì không lộ vị trí."""
-    pass
+    re_ten = re.compile(r"\b(?:nguyen|tran|le|pham|hoang|huynh|phan|vu|vo|dang|bui|do|ho|ngo|duong|ly)[._][a-z]+(?:[._][a-z]+)+\b")
+    re_gps = re.compile(r"(?<!\d)-?\d{1,2}\.\d{3,}\s*,\s*-?\d{2,3}\.\d{3,}(?!\d)")
+    re_bien_so = re.compile(r"\b\d{2}[A-Z]{1,2}\d?[-.\s]?\d{3,5}(?:\.\d{2})?\b")
+
+    for r in L["manifest"]:
+        fname, note = r["file"], r["ghi_chu"]
+        if re_ten.search(fname):
+            flag("hoso", fname, "file", "danh_tinh_ten_nang_cao", "cao", "Ô 2", "lowercase personal name in filename")
+        elif re_ten.search(note):
+            flag("hoso", fname, "ghi_chu", "danh_tinh_ten_nang_cao", "cao", "Ô 2", "lowercase personal name in note")
+
+        if re_gps.search(note):
+            flag("hoso", fname, "ghi_chu", "danh_tinh_gps_nang_cao", "cao", "Ô 2", "coordinates in note")
+        elif re_gps.search(fname):
+            flag("hoso", fname, "file", "danh_tinh_gps_nang_cao", "cao", "Ô 2", "coordinates in filename")
+
+        if re_bien_so.search(note):
+            flag("hoso", fname, "ghi_chu", "danh_tinh_bien_so", "cao", "Ô 2", "license plate in note")
+        elif re_bien_so.search(fname):
+            flag("hoso", fname, "file", "danh_tinh_bien_so", "cao", "Ô 2", "license plate in filename")
 
 def tuychon_dms_mar_kich_ban(L):
     """(+) MAR (môi trong 42/46, 44/48) cao >= 10 frame mà mouth không phải yawn; số sự kiện
@@ -231,7 +303,7 @@ def main():
     ap.add_argument("lo"); ap.add_argument("--out", default="report.csv")
     a = ap.parse_args()
     L = nap_lo(a.lo)
-    for fn in (hoso_danh_tinh_co_ban, hoso_thieu_phieu_co_ban, dms_bang_su_kien, oms_bai1_co_ban,
+    for fn in (hoso_danh_tinh_co_ban, dms_bang_su_kien, oms_bai1_co_ban,
                todo1_hoso_phieu, todo2_hoso_chia_tap_ma_tran, todo3_dms_su_kien_vs_frame, todo4_dms_ear,
                todo5_bai3_cau_truc, todo6_bai2_mat_na, todo7_bai4_pose,
                tuychon_danh_tinh_nang_cao, tuychon_dms_mar_kich_ban, tuychon_oms_nang_cao, tuychon_bai3_vi_tri):
