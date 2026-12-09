@@ -86,6 +86,54 @@ class StudentToolsTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Không đọc được frame 9999"):
                 xem.doc_frame("test.mp4", 9999)
 
+    def test_ear_rule_5_fail_and_5_pass(self):
+        def make_eye_points(ear_ratio):
+            # Left eye: khoe 14(0,0), 18(10,0); vertical pairs (15,21) and (17,19) with distance 10 * ear_ratio
+            dy = 10.0 * ear_ratio
+            return {
+                14: (0.0, 0.0), 18: (10.0, 0.0),
+                15: (3.0, -dy / 2), 21: (3.0, dy / 2),
+                17: (7.0, -dy / 2), 19: (7.0, dy / 2),
+                22: (20.0, 0.0), 26: (30.0, 0.0),
+                23: (23.0, -dy / 2), 29: (23.0, dy / 2),
+                25: (27.0, -dy / 2), 27: (27.0, dy / 2),
+            }
+
+        def build_clip(clip_name, frame_specs):
+            frames = [{"frame": str(i), "eye": eye} for i, (eye, _) in enumerate(frame_specs)]
+            diem = {(clip_name, i): make_eye_points(ratio) for i, (_, ratio) in enumerate(frame_specs)}
+            return frames, diem
+
+        # 5 intentional FAIL clips: >=5 consecutive eye=open frames with EAR < 45% of clip open median
+        fail_specs = [( [("open", 0.30)] * 20 + [("open", 0.05)] * 5 ) for _ in range(5)]
+        # 5 intentional PASS clips: glasses (low baseline 0.20), short blink (4 frames), eye=closed (valid)
+        pass_specs = [
+            [("open", 0.20)] * 25,
+            [("open", 0.30)] * 20 + [("open", 0.05)] * 4 + [("open", 0.30)] * 5,
+            [("open", 0.30)] * 15 + [("closed", 0.05)] * 10,
+            [("open", 0.22)] * 20 + [("open", 0.15)] * 6,
+            [("open", 0.28)] * 25,
+        ]
+
+        all_frames = {}
+        all_diem = {}
+        for idx, spec in enumerate(fail_specs):
+            name = f"fail_{idx}"
+            all_frames[name], d = build_clip(name, spec)
+            all_diem.update(d)
+        for idx, spec in enumerate(pass_specs):
+            name = f"pass_{idx}"
+            all_frames[name], d = build_clip(name, spec)
+            all_diem.update(d)
+
+        L = {"frames": all_frames}
+        with patch.object(qc, "FLAGS", []), patch.object(
+            qc, "diem_dung_duoc", side_effect=lambda _L, c, f: all_diem[(c, f)]
+        ):
+            qc.todo4_dms_ear(L)
+            flagged_clips = [fl["doi_tuong"] for fl in qc.FLAGS if fl["quy_tac"] == "ear_vs_nhan"]
+            self.assertEqual(sorted(flagged_clips), [f"fail_{i}" for i in range(5)])
+
 
 if __name__ == "__main__":
     unittest.main()
